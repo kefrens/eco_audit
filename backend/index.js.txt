@@ -1,0 +1,80 @@
+// backend/index.js
+const express = require('express');
+const cors = require('cors');
+const lighthouse = require('lighthouse');
+const chromeLauncher = require('chrome-launcher');
+const { co2 } = require('@tgwf/co2');
+
+
+const app = express();
+app.use(cors());
+app.use(express.json({ limit: '10mb' }));
+
+
+const PORT = process.env.PORT || 3001;
+
+
+async function runLighthouse(url) {
+// Lance Chrome headless
+const chrome = await chromeLauncher.launch({
+chromeFlags: ['--headless=new', '--no-sandbox', '--disable-gpu']
+});
+
+
+const options = {
+logLevel: 'info',
+output: 'json',
+port: chrome.port,
+// emulatedFormFactor: 'desktop' // optionnel
+};
+
+
+const runnerResult = await lighthouse(url, options);
+await chrome.kill();
+return runnerResult.lhr;
+}
+
+
+app.post('/analyze', async (req, res) => {
+const urls = req.body.urls || [];
+const co2Calc = new co2();
+const results = [];
+
+
+for (const url of urls) {
+try {
+const lhr = await runLighthouse(url);
+
+
+// total-byte-weight (bytes) --- lighthouse fournit cet audit
+const totalBytes = lhr.audits && lhr.audits['total-byte-weight']
+? lhr.audits['total-byte-weight'].numericValue
+: null;
+
+
+// Estimation CO2 (par défaut, on assume hébergement non-green)
+const green = false;
+const co2g = totalBytes ? co2Calc.perByte(totalBytes, green) : null;
+
+
+results.push({
+url,
+performance: lhr.categories.performance.score ?? null,
+accessibility: lhr.categories.accessibility.score ?? null,
+bestPractices: lhr.categories['best-practices']?.score ?? null,
+seo: lhr.categories.seo?.score ?? null,
+pwa: lhr.categories.pwa?.score ?? null,
+totalBytes,
+co2g
+});
+} catch (err) {
+results.push({ url, error: err.message });
+}
+}
+
+
+res.json(results);
+});
+
+
+app.listen(PORT, () => console.log(`API listening on http://localhost:${PORT}`));
